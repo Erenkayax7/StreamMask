@@ -623,7 +623,7 @@ namespace StreamMaskApp
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | 0x80;
+                cp.ExStyle |= NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
                 return cp;
             }
         }
@@ -634,6 +634,9 @@ namespace StreamMaskApp
         private ClickThroughForm fillForm;
         private Color borderColor;
         private int borderThickness;
+        private System.Windows.Forms.Timer keepTopTimer;
+        private IntPtr winEventHook = IntPtr.Zero;
+        private NativeMethods.WinEventDelegate winEventDelegate;
 
         public MaskForm(Rectangle rect, Color borderColor, int borderThickness)
         {
@@ -648,7 +651,6 @@ namespace StreamMaskApp
             this.BackColor = Color.Magenta;
             this.TransparencyKey = Color.Magenta;
 
-            // Dış sınır için
             this.HandleCreated += MaskForm_HandleCreated;
             
             fillForm = new ClickThroughForm();
@@ -664,20 +666,77 @@ namespace StreamMaskApp
 
             fillForm.HandleCreated += (s, e) => {
                 NativeMethods.SetWindowDisplayAffinity(fillForm.Handle, NativeMethods.WDA_MONITOR);
+                ReassertTopMost();
             };
 
+            // Continuous TopMost guard timer (5 times per second, virtually 0% CPU)
+            keepTopTimer = new System.Windows.Forms.Timer();
+            keepTopTimer.Interval = 200;
+            keepTopTimer.Tick += (s, e) => ReassertTopMost();
+            keepTopTimer.Start();
+
+            // Event-driven hook to immediately re-lock on top if Medal/Discord/Game creates or reorders an overlay
+            try
+            {
+                winEventDelegate = (hHook, eventType, hwnd, idObject, idChild, dwThread, dwTime) => {
+                    if (idObject == 0 && idChild == 0) // OBJID_WINDOW
+                    {
+                        ReassertTopMost();
+                    }
+                };
+                winEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_OBJECT_SHOW,
+                    NativeMethods.EVENT_OBJECT_REORDER,
+                    IntPtr.Zero,
+                    winEventDelegate,
+                    0, 0,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS
+                );
+            }
+            catch { }
+
             this.FormClosing += (s, e) => {
+                if (winEventHook != IntPtr.Zero)
+                {
+                    try { NativeMethods.UnhookWinEvent(winEventHook); } catch { }
+                    winEventHook = IntPtr.Zero;
+                }
+                if (keepTopTimer != null)
+                {
+                    keepTopTimer.Stop();
+                    keepTopTimer.Dispose();
+                    keepTopTimer = null;
+                }
                 if (fillForm != null)
                 {
-                                        fillForm.Close();
+                    fillForm.Close();
                     fillForm = null;
                 }
             };
         }
 
+        public void ReassertTopMost()
+        {
+            try
+            {
+                if (fillForm != null && fillForm.IsHandleCreated)
+                {
+                    NativeMethods.SetWindowPos(fillForm.Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+                if (this.IsHandleCreated)
+                {
+                    NativeMethods.SetWindowPos(this.Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+            catch { }
+        }
+
         private void MaskForm_HandleCreated(object sender, EventArgs e)
         {
             NativeMethods.SetWindowDisplayAffinity(this.Handle, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+            ReassertTopMost();
         }
 
         protected override void OnShown(EventArgs e)
@@ -687,6 +746,7 @@ namespace StreamMaskApp
             {
                 fillForm.Show();
             }
+            ReassertTopMost();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -716,7 +776,30 @@ namespace StreamMaskApp
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
         public const int WS_EX_LAYERED = 0x80000;
-                public const int WS_EX_TRANSPARENT = 0x20;
+        public const int WS_EX_TRANSPARENT = 0x20;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOACTIVATE = 0x0010;
+
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        public const uint EVENT_OBJECT_SHOW = 0x8002;
+        public const uint EVENT_OBJECT_REORDER = 0x8004;
+        public const uint WINEVENT_OUTOFCONTEXT = 0;
+        public const uint WINEVENT_SKIPOWNPROCESS = 2;
 
         [DllImport("kernel32.dll")]
         public static extern bool SetProcessWorkingSetSize(IntPtr process, int minimumWorkingSetSize, int maximumWorkingSetSize);
