@@ -5,17 +5,32 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.IO;
 using Microsoft.Win32;
+using System.Threading;
 
 namespace StreamMaskApp
 {
     static class Program
     {
+        private static Mutex singleInstanceMutex = null;
+
         [STAThread]
         static void Main()
         {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (s, e) => { File.AppendAllText("crash.log", DateTime.Now + " ThreadException: " + e.Exception.ToString() + Environment.NewLine); };
             AppDomain.CurrentDomain.UnhandledException += (s, e) => { File.AppendAllText("crash.log", DateTime.Now + " UnhandledException: " + e.ExceptionObject.ToString() + Environment.NewLine); };
+
+            bool createdNew;
+            singleInstanceMutex = new Mutex(true, "StreamMask_SingleInstanceMutex", out createdNew);
+            if (!createdNew)
+            {
+                IntPtr hExisting = NativeMethods.FindWindow(null, "StreamMask_HiddenMessageReceiver");
+                if (hExisting != IntPtr.Zero)
+                {
+                    NativeMethods.PostMessage(hExisting, NativeMethods.WM_USER_SHOW_SETTINGS, IntPtr.Zero, IntPtr.Zero);
+                }
+                return;
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -26,6 +41,14 @@ namespace StreamMaskApp
             catch (Exception ex)
             {
                 File.AppendAllText("crash.log", DateTime.Now + " MainCatch: " + ex.ToString() + Environment.NewLine);
+            }
+            finally
+            {
+                if (singleInstanceMutex != null)
+                {
+                    try { singleInstanceMutex.ReleaseMutex(); } catch { }
+                    singleInstanceMutex.Dispose();
+                }
             }
         }
     }
@@ -122,8 +145,11 @@ namespace StreamMaskApp
             Config.Load();
 
             msgWindow = new MessageWindow(this);
-            RegisterAppHotkey();
             InitializeTrayIcon();
+            if (!RegisterAppHotkey())
+            {
+                OpenSettings();
+            }
         }
 
         public bool RegisterAppHotkey()
@@ -132,7 +158,7 @@ namespace StreamMaskApp
             bool success = NativeMethods.RegisterHotKey(msgWindow.Handle, 1, Config.Modifiers, Config.Key);
             if (!success)
             {
-                MessageBox.Show("The selected hotkey could not be registered! Another application might be using it.", "Hotkey Conflict", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("The selected hotkey could not be registered! Another application might be using it.\nPlease choose a different hotkey in Settings.", "Hotkey Conflict", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return success;
         }
@@ -532,7 +558,9 @@ namespace StreamMaskApp
         public MessageWindow(AppContext context)
         {
             this.context = context;
-            this.CreateHandle(new CreateParams());
+            CreateParams cp = new CreateParams();
+            cp.Caption = "StreamMask_HiddenMessageReceiver";
+            this.CreateHandle(cp);
         }
 
         protected override void WndProc(ref Message m)
@@ -541,6 +569,10 @@ namespace StreamMaskApp
             if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == 1)
             {
                 context.HandleHotkey();
+            }
+            else if (m.Msg == NativeMethods.WM_USER_SHOW_SETTINGS)
+            {
+                context.OpenSettings();
             }
             base.WndProc(ref m);
         }
@@ -797,6 +829,14 @@ namespace StreamMaskApp
 
     static class NativeMethods
     {
+        public const int WM_USER_SHOW_SETTINGS = 0x0400 + 101;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
