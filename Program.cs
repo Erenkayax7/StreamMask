@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.IO;
+using Microsoft.Win32;
 
 namespace StreamMaskApp
 {
@@ -252,6 +253,7 @@ namespace StreamMaskApp
         private TrackBar trackThickness;
         private Label lblThicknessVal;
         private ComboBox cmbTheme;
+        private CheckBox chkStartup;
         private Panel pnlPreview;
         private Button btnSave;
         private Button btnCancel;
@@ -321,6 +323,8 @@ namespace StreamMaskApp
             cmbTheme.SelectedIndex = tempTheme == "Light" ? 1 : 0;
             cmbTheme.SelectedIndexChanged += (s, e) => { tempTheme = cmbTheme.SelectedIndex == 1 ? "Light" : "Dark"; ApplyTheme(tempTheme); };
 
+            chkStartup = new CheckBox() { Text = "Start with Windows", Font = new Font("Segoe UI", 9f), Location = new Point(140, 323), AutoSize = true, Checked = IsStartupEnabled(), Cursor = Cursors.Hand };
+
             btnSave = new Button() { Text = "Save", Font = new Font("Segoe UI", 9f, FontStyle.Bold), Location = new Point(155, 370), Size = new Size(95, 34), FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
             btnSave.FlatAppearance.BorderSize = 0;
             btnSave.Click += BtnSave_Click;
@@ -340,6 +344,7 @@ namespace StreamMaskApp
             this.Controls.Add(lblThicknessVal);
             this.Controls.Add(lblThemeTitle);
             this.Controls.Add(cmbTheme);
+            this.Controls.Add(chkStartup);
             this.Controls.Add(btnSave);
             this.Controls.Add(btnCancel);
         }
@@ -391,6 +396,7 @@ namespace StreamMaskApp
             lblThicknessTitle.ForeColor = fg;
             lblThicknessVal.ForeColor = fg;
             lblThemeTitle.ForeColor = fg;
+            chkStartup.ForeColor = fg;
 
             btnHotkey.BackColor = inputBg;
             btnHotkey.ForeColor = fg;
@@ -475,8 +481,37 @@ namespace StreamMaskApp
             context.Config.Theme = tempTheme;
             context.Config.Save();
 
+            SetStartup(chkStartup.Checked);
             context.RegisterAppHotkey();
             this.Close();
+        }
+
+        private bool IsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    return key != null && key.GetValue("StreamMask") != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        private void SetStartup(bool enable)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key == null) return;
+                    if (enable)
+                        key.SetValue("StreamMask", "\"" + Application.ExecutablePath + "\"");
+                    else
+                        key.DeleteValue("StreamMask", false);
+                }
+            }
+            catch { }
         }
 
         private string GetHotkeyString(uint modifiers, Keys key)
